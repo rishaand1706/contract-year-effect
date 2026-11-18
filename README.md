@@ -11,7 +11,7 @@ and the robustness runs. It writes numbers only; reading them is the group's job
 cd src
 /opt/anaconda3/bin/python build_panel.py   # ~10 s, needs data/raw
 /opt/anaconda3/bin/python understat.py     # ~10 s, needs data/ext (see Understat below)
-/opt/anaconda3/bin/python analysis.py      # ~3 min (add --quick for main + checks only)
+/opt/anaconda3/bin/python analysis.py      # ~6 min (add --quick for main + checks only)
 /opt/anaconda3/bin/python handcheck.py     # 50 free agents to check by hand
 ```
 
