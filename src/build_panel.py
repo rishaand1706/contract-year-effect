@@ -113,6 +113,9 @@ def main():
     a["cs"] = (a.minutes_played >= CLEAN_SHEET_MIN_MINUTES) & (a.ga_on == 0)
     a["g60"] = a.minutes_played >= CLEAN_SHEET_MIN_MINUTES
     a["half"] = np.where(a.date < pd.to_datetime((a.season + 1).astype(str) + "-01-01"), "H1", "H2")
+    # appearance-level table with on/off minutes, used by understat.py
+    a[["game_id", "player_id", "player_club_id", "competition_id", "season", "date", "half",
+       "minutes_played", "goals", "start", "end", "starter"]].to_parquet(PROCESSED / "appearances.parquet")
 
     keys = ["player_id", "season", "player_club_id", "competition_id"]
     agg = dict(apps=("game_id", "size"), minutes=("minutes_played", "sum"),

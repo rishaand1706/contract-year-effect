@@ -10,6 +10,7 @@ and the robustness runs. It writes numbers only; reading them is the group's job
 ```
 cd src
 /opt/anaconda3/bin/python build_panel.py   # ~10 s, needs data/raw
+/opt/anaconda3/bin/python understat.py     # ~10 s, needs data/ext (see Understat below)
 /opt/anaconda3/bin/python analysis.py      # ~3 min (add --quick for main + checks only)
 /opt/anaconda3/bin/python handcheck.py     # 50 free agents to check by hand
 ```
@@ -35,7 +36,7 @@ and unzip it into `data/raw/`. Needs pandas, scikit-learn 1.8, pyarrow.
 | January split | H1 = league games before 1 January, H2 = from 1 January; a half needs 450+ minutes |
 | Model inputs | Age, sub-position, league, minutes and all measures for the two earlier seasons, team points and goal difference per game the season before, market value at 1 August this season and last |
 | Predictions | Cross-fitted: players split into 5 folds; each row is predicted by a model that never saw that player |
-| Error bars | 95% bootstrap, 2,000 resamples of players (a player can have two final seasons). They leave out model-fitting uncertainty. |
+| Error bars | 95% bootstrap, 2,000 resamples of players (a player can have two final seasons), seeded per table cell. They leave out model-fitting uncertainty, and an edge close to zero can cross it under a different seed. |
 
 ## Changes from the mid-sem deck
 
@@ -82,9 +83,39 @@ and unzip it into `data/raw/`. Needs pandas, scikit-learn 1.8, pyarrow.
 | `loan_filter_handcheck.csv` | 50 random free agents with Transfermarkt links, columns to fill in |
 | `sample_counts.csv`, `free_agents_by_final_season.csv` | Sample sizes |
 
+## Understat extras (`src/understat.py`)
+
+understat.com has been offline since early November 2026, so the source is
+the Kaggle mirror `codytipton/player-stats-per-game-understat` (scraped
+September 2024). It has every match of the six Understat leagues from 2014-15 to
+2023-24, with each player's line per match and every shot with its minute.
+Download it into `data/ext/codytipton_player-stats-per-game-understat/` with
+`curl -L -o u.zip https://www.kaggle.com/api/v1/datasets/download/codytipton/player-stats-per-game-understat`,
+then run `python understat.py` after `build_panel.py` and before `analysis.py`.
+
+| Position | Extra measures |
+|---|---|
+| Defenders | xG conceded per 90 while on the pitch, xGBuildup per 90 |
+| Midfielders | xA, key passes, xGChain per 90 |
+| Forwards | Non-penalty xG, shots per 90 |
+| Goalkeepers | Save rate (shots on target), xG faced minus goals let in per 90 |
+
+- **Coverage:** 314 free-agent final seasons (128 DEF, 81 MID, 69 FWD, 36 GK),
+  final seasons 2014-15 to 2023-24. Seasons 2024-25 and 2025-26 have no
+  match-level source until Understat returns. A season counts only if Understat
+  covers 80%+ of its minutes.
+- **Mapping:** Understat teams, matches and players are mapped to Transfermarkt
+  by shared games, scores and minutes plus name similarity. 99.98% of 20,617
+  matches and 9,712 of 9,927 players (99.83% of player-match rows) map. Goals
+  agree in 99.97% of mapped appearances. The 60 weakest name matches are in
+  `results/understat_mapping_check.csv`; most are nicknames (Cote, Bono, Papu Gómez).
+- **On-pitch xG:** opponent shots (own goals excluded) between the player's
+  on and off minutes. For full-game players it equals the team's xG against in
+  99.99% of 307,000 appearances.
+- Understat models get the player's earlier Understat numbers as extra inputs;
+  the Transfermarkt models keep the deck's inputs unchanged.
+
 ## Not done yet
 
-- Understat matching (xG, xA, npxG, xGChain, xGBuildup for the ~352 big-five and
-  Russia players). Endpoints: `understat.com/getPlayerData/<id>`, header
-  `X-Requested-With: XMLHttpRequest`, gzip.
 - Hand-check of the loan filter (sheet is ready).
+- Understat 2024-25 and 2025-26, if the site comes back.

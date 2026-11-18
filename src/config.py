@@ -58,10 +58,23 @@ MEASURES = {
 }
 EVERYONE = ["minutes", "starts", "cards90"]
 
+# Understat extras (deck slide 6), 2014-15 to 2023-24, six leagues only.
+# A season counts only if Understat covers at least this share of its minutes.
+US_MIN_COVERAGE = 0.8
+US_MEASURES = {
+    "Defender":   ["xga90_on", "xgbuildup90"],
+    "Midfield":   ["xa90", "key_passes90", "xgchain90"],
+    "Attack":     ["npxg90", "shots90"],
+    "Goalkeeper": ["save_rate", "goals_prevented90"],
+}
+
 # Direction, so a reader knows which sign is "better"
 HIGHER_IS_BETTER = {
     "conceded90_on": False, "clean_sheet_rate": True, "ga90": True,
     "gd90_on": True, "minutes": True, "starts": True, "cards90": False,
+    "xga90_on": False, "xgbuildup90": True, "xa90": True, "key_passes90": True,
+    "xgchain90": True, "npxg90": True, "shots90": True, "save_rate": True,
+    "goals_prevented90": True,
 }
 
 LABELS = {
@@ -72,4 +85,13 @@ LABELS = {
     "minutes": "League minutes",
     "starts": "League starts",
     "cards90": "Cards per 90",
+    "xga90_on": "xG conceded per 90 while on the pitch (Understat)",
+    "xgbuildup90": "xGBuildup per 90 (Understat)",
+    "xa90": "xA per 90 (Understat)",
+    "key_passes90": "Key passes per 90 (Understat)",
+    "xgchain90": "xGChain per 90 (Understat)",
+    "npxg90": "Non-penalty xG per 90 (Understat)",
+    "shots90": "Shots per 90 (Understat)",
+    "save_rate": "Save rate, shots on target faced (Understat)",
+    "goals_prevented90": "xG faced minus goals let in, per 90 (Understat)",
 }

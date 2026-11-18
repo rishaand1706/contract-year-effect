@@ -10,8 +10,12 @@ import pandas as pd
 
 import config as C
 
-MEASURE_COLS = ["minutes", "starts", "ga90", "conceded90_on", "gd90_on", "clean_sheet_rate", "cards90"]
+BASE_MEASURES = ["minutes", "starts", "ga90", "conceded90_on", "gd90_on", "clean_sheet_rate", "cards90"]
+US_COLS = sorted({m for ms in C.US_MEASURES.values() for m in ms})
+MEASURE_COLS = BASE_MEASURES + US_COLS
 SUM_COLS = ["apps", "minutes", "starts", "goals", "assists", "yellows", "reds", "gf_on", "ga_on", "cs", "g60"]
+US_SUMS = ["us_minutes", "us_apps", "xg", "npxg", "shots_us", "key_passes", "xa", "xgchain", "xgbuildup",
+           "xga_on", "sot_faced_on", "saves_on", "shot_goals_on"]
 
 
 def add_rates(df):
@@ -21,7 +25,32 @@ def add_rates(df):
     df["gd90_on"] = (df.gf_on - df.ga_on) / m90
     df["clean_sheet_rate"] = df.cs / df.g60.where(df.g60 > 0)
     df["cards90"] = (df.yellows + df.reds) / m90
+    # Understat: only where it covers most of the season's minutes
+    covered = df.us_minutes >= C.US_MIN_COVERAGE * df.minutes
+    u90 = (df.us_minutes / 90).where(covered)
+    df["xga90_on"] = df.xga_on / u90
+    df["xgbuildup90"] = df.xgbuildup / u90
+    df["xa90"] = df.xa / u90
+    df["key_passes90"] = df.key_passes / u90
+    df["xgchain90"] = df.xgchain / u90
+    df["npxg90"] = df.npxg / u90
+    df["shots90"] = df.shots_us / u90
+    df["save_rate"] = (df.saves_on / df.sot_faced_on.where(df.sot_faced_on > 0)).where(covered)
+    df["goals_prevented90"] = (df.xga_on - df.shot_goals_on) / u90
     return df
+
+
+def load_panel():
+    """Transfermarkt panel with Understat sums joined where they exist."""
+    panel = pd.read_parquet(C.PROCESSED / "panel.parquet")
+    us_path = C.PROCESSED / "understat_panel.parquet"
+    if us_path.exists():
+        us = pd.read_parquet(us_path)
+        panel = panel.merge(us, on=["player_id", "season", "club_id", "competition_id", "half"], how="left")
+    else:
+        for c in US_SUMS:
+            panel[c] = np.nan
+    return add_rates(panel)
 
 
 def loan_flags(t, window_days):
@@ -64,7 +93,7 @@ def presence(raw_dir):
 def player_season_totals(panel):
     """Per player and season, summed over clubs (used for earlier-season output)."""
     full = panel[panel.half == "all"]
-    tot = full.groupby(["player_id", "season"])[SUM_COLS].sum().reset_index()
+    tot = full.groupby(["player_id", "season"])[SUM_COLS + US_SUMS].sum(min_count=1).reset_index()
     return add_rates(tot)
 
 
@@ -87,7 +116,7 @@ def market_value_at(rows, vals, years_back, name):
 
 
 def build(min_minutes=C.MIN_MINUTES, contracted_definition=C.CONTRACTED_DEFINITION, verbose=True):
-    panel = pd.read_parquet(C.PROCESSED / "panel.parquet")
+    panel = load_panel()
     full = panel[panel.half == "all"]
     keys = ["player_id", "season", "club_id"]
 

@@ -10,6 +10,7 @@ Usage: python analysis.py            (everything, ~5 min)
        python analysis.py --quick    (main effect and checks only)
 """
 import sys
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -17,16 +18,19 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import r2_score
 
 import config as C
-from sample import MEASURE_COLS, build
+from sample import BASE_MEASURES, US_COLS, build
 
 NUM = (["age", "team_ppg_prev", "team_gdpg_prev"]
-       + [f"lag{k}_{c}" for k in (1, 2) for c in MEASURE_COLS])
+       + [f"lag{k}_{c}" for k in (1, 2) for c in BASE_MEASURES])
+US_LAGS = [f"lag{k}_{c}" for k in (1, 2) for c in US_COLS]
 MV = ["log_mv", "log_mv_prev"]
 CAT = ["sub_position", "competition_id"]
 
 
-def features(use_mv):
-    return NUM + (MV if use_mv else []) + CAT
+def features(use_mv, understat=False):
+    """Transfermarkt models use the deck's inputs; Understat models also get
+    the player's earlier Understat numbers."""
+    return NUM + (US_LAGS if understat else []) + (MV if use_mv else []) + CAT
 
 
 def make_model():
@@ -58,9 +62,11 @@ def cross_fit(rows, target, feats, train_mask):
     return pred
 
 
-def cluster_ci(values, clusters, rng, b=C.N_BOOT):
+def cluster_ci(values, clusters, key, b=C.N_BOOT):
     """95% bootstrap CI of the mean, resampling players (a player can have
-    more than one final season)."""
+    more than one final season). Each table cell gets its own seed from
+    `key`, so adding a measure never shifts another cell's interval."""
+    rng = np.random.default_rng([C.SEED, zlib.crc32(key.encode())])
     ok = ~np.isnan(values)
     values, clusters = values[ok], clusters[ok]
     codes, uniq = pd.factorize(clusters)
@@ -72,31 +78,38 @@ def cluster_ci(values, clusters, rng, b=C.N_BOOT):
     return np.percentile(means, [2.5, 97.5])
 
 
-def summarise(df, label_cols, rng):
+def summarise(df, label_cols, key):
+    df = df.dropna(subset=["actual", "predicted"])
     gap = (df.actual - df.predicted).to_numpy()
-    lo, hi = cluster_ci(gap, df.player_id.to_numpy(), rng)
+    lo, hi = cluster_ci(gap, df.player_id.to_numpy(), key)
     return {**label_cols, "n": int((~np.isnan(gap)).sum()), "players": df.player_id.nunique(),
             "mean_actual": df.actual.mean(), "mean_predicted": df.predicted.mean(),
             "effect": np.nanmean(gap), "ci_low": lo, "ci_high": hi}
 
 
-def measures_for(position):
-    return C.MEASURES[position] + C.EVERYONE
+def measures_for(position, halves=False):
+    base = C.MEASURES[position] + ([] if halves else C.EVERYONE)
+    return base + C.US_MEASURES[position]
+
+
+def source(m):
+    return "Understat" if m in US_COLS else "Transfermarkt"
 
 
 def run_models(rows, use_mv, suffix="", min_half=None):
     """Cross-fitted predictions for every position x measure. Returns long
     table of rows with actual and predicted."""
     out = []
-    feats = features(use_mv)
     for pos in C.MEASURES:
         r = rows[rows.position == pos].reset_index(drop=True)
-        ms = C.MEASURES[pos] if suffix else measures_for(pos)
-        for m in ms:
+        for m in measures_for(pos, halves=bool(suffix)):
             target = m + suffix
+            feats = features(use_mv, understat=m in US_COLS)
             r2 = r
             if min_half is not None:
                 r2 = r[r[f"minutes{suffix}"] >= min_half].reset_index(drop=True)
+            if m in US_COLS:     # only rows Understat covers
+                r2 = r2[r2[target].notna()].reset_index(drop=True)
             train = (r2.group == "contracted").to_numpy()
             pred = cross_fit(r2, target, feats, train)
             out.append(pd.DataFrame({
@@ -106,12 +119,13 @@ def run_models(rows, use_mv, suffix="", min_half=None):
     return pd.concat(out, ignore_index=True)
 
 
-def effect_tables(long, rng):
+def effect_tables(long):
     main, placebo, cv = [], [], []
     for (pos, m), d in long.groupby(["position", "measure"], sort=False):
-        lab = {"position": pos, "measure": m, "label": C.LABELS[m], "higher_is_better": C.HIGHER_IS_BETTER[m]}
-        main.append(summarise(d[d.group == "fa"], lab, rng))
-        placebo.append(summarise(d[d.group == "fa_placebo"], lab, rng))
+        lab = {"position": pos, "measure": m, "source": source(m), "label": C.LABELS[m],
+               "higher_is_better": C.HIGHER_IS_BETTER[m]}
+        main.append(summarise(d[d.group == "fa"], lab, f"{pos}|{m}|fa"))
+        placebo.append(summarise(d[d.group == "fa_placebo"], lab, f"{pos}|{m}|fa_placebo"))
         c = d[(d.group == "contracted")].dropna(subset=["actual", "predicted"])
         base = c.dropna(subset=["prev_same_club"])
         cv.append({**lab, "n": len(c), "mean_actual_minus_predicted": (c.actual - c.predicted).mean(),
@@ -127,7 +141,7 @@ DID_CELLS = {
 }
 
 
-def did(rows, rng):
+def did(rows):
     """Test 3: (B - A) for each free agent minus the mean (D - C) of contracted
     players of the same position in his cell (see DID_CELLS)."""
     out = []
@@ -145,8 +159,9 @@ def did(rows, rng):
                                               control=("change_c", "mean"), n_controls=("change_c", "size"))
                 g = g[g.n_controls >= min_controls]
                 gap = (g.change - g.control).to_numpy()
-                lo, hi = cluster_ci(gap, g.player_id.to_numpy(), rng)
-                out.append({"cell": cell_name, "position": pos, "measure": m, "label": C.LABELS[m],
+                lo, hi = cluster_ci(gap, g.player_id.to_numpy(), f"did|{cell_name}|{pos}|{m}")
+                out.append({"cell": cell_name, "position": pos, "measure": m, "source": source(m),
+                            "label": C.LABELS[m],
                             "higher_is_better": C.HIGHER_IS_BETTER[m], "n_matched": len(g),
                             "n_free_agents": len(fa), "median_controls": g.n_controls.median(),
                             "fa_change": g.change.mean(), "control_change": g.control.mean(),
@@ -156,7 +171,6 @@ def did(rows, rng):
 
 def main(quick=False):
     C.RESULTS.mkdir(exist_ok=True)
-    rng = np.random.default_rng(C.SEED)
     rows, free = build()
     rows["fold"] = assign_folds(rows)
     for c in CAT:
@@ -169,11 +183,11 @@ def main(quick=False):
 
     long = run_models(rows, C.USE_MARKET_VALUE)
     long.to_csv(C.RESULTS / "predictions_all_rows.csv.gz", index=False)
-    main_t, placebo_t, cv_t = effect_tables(long, rng)
+    main_t, placebo_t, cv_t = effect_tables(long)
     main_t.to_csv(C.RESULTS / "effect_main.csv", index=False)
     placebo_t.to_csv(C.RESULTS / "test2_placebo.csv", index=False)
     cv_t.to_csv(C.RESULTS / "test1_cross_validation.csv", index=False)
-    did_t = did(rows, rng)
+    did_t = did(rows)
     did_t.to_csv(C.RESULTS / "test3_did.csv", index=False)
     print("\nMAIN"); print(main_t.round(3).to_string(index=False))
     print("\nTEST 1"); print(cv_t.round(3).to_string(index=False))
@@ -186,7 +200,7 @@ def main(quick=False):
     halves = []
     for h in ["H1", "H2"]:
         lh = run_models(rows, C.USE_MARKET_VALUE, suffix=f"_{h}", min_half=C.HALF_MIN_MINUTES)
-        mt, pt, _ = effect_tables(lh, rng)
+        mt, pt, _ = effect_tables(lh)
         halves += [mt.assign(half=h, test="final season"), pt.assign(half=h, test="placebo (season before)")]
     jan = pd.concat(halves, ignore_index=True)
     jan.to_csv(C.RESULTS / "january_split.csv", index=False)
@@ -202,7 +216,7 @@ def main(quick=False):
         r["fold"] = assign_folds(r)
         for c in CAT:
             r[c] = r[c].astype("category")
-        mt, _, _ = effect_tables(run_models(r, mv), rng)
+        mt, _, _ = effect_tables(run_models(r, mv))
         rob.append(mt.assign(variant=name))
         print(f"done: {name}")
     rob = pd.concat(rob, ignore_index=True)
