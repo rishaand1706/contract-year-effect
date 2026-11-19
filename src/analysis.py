@@ -6,8 +6,10 @@ mechanism gives Test 1 (cross-validation on contracted players), the main
 effect and Test 2 (placebo) without leakage, which matters because a free
 agent's earlier seasons are themselves contracted seasons.
 
-Usage: python analysis.py            (everything, ~5 min)
-       python analysis.py --quick    (main effect and checks only)
+Usage: python analysis.py               (everything, ~20 min)
+       python analysis.py --quick       (main effect and checks only, ~2 min)
+       python analysis.py --robustness  (robustness runs only, against the saved
+                                         results/effect_main.csv, ~15 min)
 """
 import sys
 import zlib
@@ -18,19 +20,26 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import r2_score
 
 import config as C
-from sample import BASE_MEASURES, US_COLS, build
+from sample import BASE_MEASURES, build
 
 NUM = (["age", "team_ppg_prev", "team_gdpg_prev"]
        + [f"lag{k}_{c}" for k in (1, 2) for c in BASE_MEASURES])
-US_LAGS = [f"lag{k}_{c}" for k in (1, 2) for c in US_COLS]
 MV = ["log_mv", "log_mv_prev"]
 CAT = ["sub_position", "competition_id"]
+FAMILY_OF = {m: fam for fam, by_pos in C.FAMILIES.items() for ms in by_pos.values() for m in ms}
 
 
-def features(use_mv, understat=False):
-    """Transfermarkt models use the deck's inputs; Understat models also get
-    the player's earlier Understat numbers."""
-    return NUM + (US_LAGS if understat else []) + (MV if use_mv else []) + CAT
+def family_lags(family):
+    if family == "Transfermarkt":
+        return []
+    ms = sorted({m for ms in C.FAMILIES[family].values() for m in ms})
+    return [f"lag{k}_{c}" for k in (1, 2) for c in ms]
+
+
+def features(use_mv, family="Transfermarkt"):
+    """Transfermarkt models use the deck's inputs; every other family also
+    gets the player's earlier values of its own measures."""
+    return NUM + family_lags(family) + (MV if use_mv else []) + CAT
 
 
 def make_model():
@@ -80,6 +89,9 @@ def cluster_ci(values, clusters, key, b=C.N_BOOT):
 
 def summarise(df, label_cols, key):
     df = df.dropna(subset=["actual", "predicted"])
+    if len(df) < 2:
+        return {**label_cols, "n": len(df), "players": df.player_id.nunique(), "mean_actual": np.nan,
+                "mean_predicted": np.nan, "effect": np.nan, "ci_low": np.nan, "ci_high": np.nan}
     gap = (df.actual - df.predicted).to_numpy()
     lo, hi = cluster_ci(gap, df.player_id.to_numpy(), key)
     return {**label_cols, "n": int((~np.isnan(gap)).sum()), "players": df.player_id.nunique(),
@@ -88,29 +100,33 @@ def summarise(df, label_cols, key):
 
 
 def measures_for(position, halves=False):
-    base = C.MEASURES[position] + ([] if halves else C.EVERYONE)
-    return base + C.US_MEASURES[position]
+    ms = [m for fam in C.FAMILIES.values() for m in fam[position]]
+    return [m for m in ms if not (halves and m in C.EVERYONE)]
 
 
 def source(m):
-    return "Understat" if m in US_COLS else "Transfermarkt"
+    return FAMILY_OF[m]
 
 
-def run_models(rows, use_mv, suffix="", min_half=None):
+def run_models(rows, use_mv, suffix="", min_half=None, extra=()):
     """Cross-fitted predictions for every position x measure. Returns long
-    table of rows with actual and predicted."""
+    table of rows with actual and predicted. `extra` adds input columns to
+    every model (used by national_team.py)."""
     out = []
     for pos in C.MEASURES:
         r = rows[rows.position == pos].reset_index(drop=True)
         for m in measures_for(pos, halves=bool(suffix)):
             target = m + suffix
-            feats = features(use_mv, understat=m in US_COLS)
+            if target not in r or r[target].notna().sum() == 0:
+                continue        # e.g. FBref has no half-season split
+            feats = features(use_mv, FAMILY_OF[m]) + list(extra)
             r2 = r
             if min_half is not None:
                 r2 = r[r[f"minutes{suffix}"] >= min_half].reset_index(drop=True)
-            if m in US_COLS:     # only rows Understat covers
-                r2 = r2[r2[target].notna()].reset_index(drop=True)
+            r2 = r2[r2[target].notna()].reset_index(drop=True)   # rows the source covers
             train = (r2.group == "contracted").to_numpy()
+            if train.sum() < 200:
+                continue
             pred = cross_fit(r2, target, feats, train)
             out.append(pd.DataFrame({
                 "player_id": r2.player_id, "name": r2.name, "season": r2.season, "group": r2.group,
@@ -130,7 +146,7 @@ def effect_tables(long):
         base = c.dropna(subset=["prev_same_club"])
         cv.append({**lab, "n": len(c), "mean_actual_minus_predicted": (c.actual - c.predicted).mean(),
                    "mae": (c.actual - c.predicted).abs().mean(), "r2_model": r2_score(c.actual, c.predicted),
-                   "r2_last_season_only": r2_score(base.actual, base.prev_same_club)})
+                   "r2_last_season_only": r2_score(base.actual, base.prev_same_club) if len(base) > 1 else np.nan})
     return pd.DataFrame(main), pd.DataFrame(placebo), pd.DataFrame(cv)
 
 
@@ -205,8 +221,11 @@ def main(quick=False):
     jan = pd.concat(halves, ignore_index=True)
     jan.to_csv(C.RESULTS / "january_split.csv", index=False)
     print("\nJANUARY SPLIT"); print(jan.round(3).to_string(index=False))
+    robustness(main_t)
 
-    # robustness: main effect under other choices
+
+def robustness(main_t):
+    """Main effect under other sample and input choices."""
     variants = [("minutes 600", dict(min_minutes=600), True), ("minutes 1350", dict(min_minutes=1350), True),
                 ("minutes 1800", dict(min_minutes=1800), True), ("no market value", {}, False),
                 ("contracted = stayed or sold", dict(contracted_definition="stayed_or_sold"), True)]
@@ -226,4 +245,7 @@ def main(quick=False):
 
 
 if __name__ == "__main__":
-    main(quick="--quick" in sys.argv)
+    if "--robustness" in sys.argv:
+        robustness(pd.read_csv(C.RESULTS / "effect_main.csv"))
+    else:
+        main(quick="--quick" in sys.argv)

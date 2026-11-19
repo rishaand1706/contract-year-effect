@@ -12,10 +12,16 @@ import config as C
 
 BASE_MEASURES = ["minutes", "starts", "ga90", "conceded90_on", "gd90_on", "clean_sheet_rate", "cards90"]
 US_COLS = sorted({m for ms in C.US_MEASURES.values() for m in ms})
-MEASURE_COLS = BASE_MEASURES + US_COLS
+EXTRA_COLS = sorted({m for fam in ("Selection and conduct", "Injuries", "FBref")
+                     for ms in C.FAMILIES[fam].values() for m in ms})
+MEASURE_COLS = BASE_MEASURES + US_COLS + EXTRA_COLS
 SUM_COLS = ["apps", "minutes", "starts", "goals", "assists", "yellows", "reds", "gf_on", "ga_on", "cs", "g60"]
 US_SUMS = ["us_minutes", "us_apps", "xg", "npxg", "shots_us", "key_passes", "xa", "xgchain", "xgbuildup",
            "xga_on", "sot_faced_on", "saves_on", "shot_goals_on"]
+SEL_SUMS = ["squad_games", "unused_subs", "captain_starts", "team_games_lu", "injury_off", "conduct_cards",
+            "pen_goals", "subbed_off_start"]
+FB_SUMS = ["fb_90s", "tkl_int", "aer_won", "aer_lost", "prog", "sca", "box_touches", "recov", "touches"]
+INJ_COLS = ["days_injured", "injury_spells"]     # player level, not summed over clubs
 
 
 def add_rates(df):
@@ -37,6 +43,22 @@ def add_rates(df):
     df["shots90"] = df.shots_us / u90
     df["save_rate"] = (df.saves_on / df.sot_faced_on.where(df.sot_faced_on > 0)).where(covered)
     df["goals_prevented90"] = (df.xga_on - df.shot_goals_on) / u90
+    # selection and conduct (Transfermarkt lineups and event text)
+    df["squad_rate"] = df.squad_games / df.team_games_lu.where(df.team_games_lu > 0)
+    df["unused_sub_rate"] = df.unused_subs / df.squad_games.where(df.squad_games > 0)
+    starts = df.starts.where(df.starts > 0)
+    df["subbed_off_rate"] = df.subbed_off_start / starts
+    df["captain_rate"] = (df.captain_starts / starts).where(df.squad_games.notna())
+    df["conduct_cards90"] = df.conduct_cards / m90
+    df["injury_off90"] = df.injury_off / m90
+    df["np_ga90"] = (df.goals - df.pen_goals + df.assists) / m90
+    # FBref, per 90 of FBref's own minutes
+    f90 = df.fb_90s.where(df.fb_90s > 0)
+    for out, col in [("tkl_int90", "tkl_int"), ("prog90", "prog"), ("sca90", "sca"),
+                     ("box_touches90", "box_touches"), ("recov90", "recov"), ("touches90", "touches")]:
+        df[out] = df[col] / f90
+    duels = df.aer_won + df.aer_lost
+    df["aerial_win_pct"] = df.aer_won / duels.where(duels >= 10)
     return df
 
 
@@ -49,6 +71,22 @@ def load_panel():
         panel = panel.merge(us, on=["player_id", "season", "club_id", "competition_id", "half"], how="left")
     else:
         for c in US_SUMS:
+            panel[c] = np.nan
+    keys = ["player_id", "season", "club_id", "competition_id", "half"]
+    for name, cols in [("extras_panel.parquet", SEL_SUMS), ("fbref_panel.parquet", FB_SUMS)]:
+        path = C.PROCESSED / name
+        if path.exists():
+            panel = panel.merge(pd.read_parquet(path)[keys + cols], on=keys, how="left")
+        else:
+            for c in cols:
+                panel[c] = np.nan
+    inj = C.PROCESSED / "injury_panel.parquet"
+    if inj.exists():
+        i = pd.read_parquet(inj)
+        i = i[i.player_id.isin(set(panel.player_id))]
+        panel = panel.merge(i, on=["player_id", "season", "half"], how="left")
+    else:
+        for c in INJ_COLS:
             panel[c] = np.nan
     return add_rates(panel)
 
@@ -68,6 +106,22 @@ def loan_flags(t, window_days):
     t["loan_out"] = t.row.isin(out_leg)
     t["loan_back"] = t.row.isin(back_leg)
     return t.drop(columns="row")
+
+
+def labelled_loan(moves):
+    """True where the labelled transfer history (Kaggle xfkzujqjvx97n/football-datasets)
+    records the same move, within 45 days, as a loan or a return from loan."""
+    path = C.ROOT / "data" / "ext" / "xfkzujqjvx97n_football-datasets" / "transfer_history" / "transfer_history.csv"
+    if not path.exists():
+        return pd.Series(False, index=moves.index)
+    th = pd.read_csv(path, usecols=["player_id", "transfer_date", "from_team_id", "transfer_type"])
+    th = th[th.transfer_type.isin(["Loan", "Return from loan"])]
+    th["d2"] = pd.to_datetime(th.transfer_date, errors="coerce")
+    m = moves.reset_index()[["index", "player_id", "from_club_id", "transfer_date"]].merge(
+        th.rename(columns={"from_team_id": "from_club_id"})[["player_id", "from_club_id", "d2"]],
+        on=["player_id", "from_club_id"])
+    hit = m[(m.d2 - m.transfer_date).dt.days.abs() <= 45]["index"].unique()
+    return moves.index.isin(hit)
 
 
 def load_transfers():
@@ -93,7 +147,8 @@ def presence(raw_dir):
 def player_season_totals(panel):
     """Per player and season, summed over clubs (used for earlier-season output)."""
     full = panel[panel.half == "all"]
-    tot = full.groupby(["player_id", "season"])[SUM_COLS + US_SUMS].sum(min_count=1).reset_index()
+    grp = full.groupby(["player_id", "season"])
+    tot = grp[SUM_COLS + US_SUMS + SEL_SUMS + FB_SUMS].sum(min_count=1).join(grp[INJ_COLS].max()).reset_index()
     return add_rates(tot)
 
 
@@ -129,6 +184,8 @@ def build(min_minutes=C.MIN_MINUTES, contracted_definition=C.CONTRACTED_DEFINITI
 
     t = load_transfers()
     free = t[t.summer & (t.transfer_fee == 0) & ~t.loan]
+    if C.DROP_LABELLED_LOAN_MOVES:
+        free = free[~labelled_loan(free)]
     free_keys = free[["player_id", "after_season", "from_club_id"]].drop_duplicates() \
         .rename(columns={"after_season": "season", "from_club_id": "club_id"})
 
