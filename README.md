@@ -78,6 +78,7 @@ contract-year/
 │   ├── analysis.py           the model, the three checks, January split, robustness
 │   ├── fifa_contracts.py     contract end years from EA FIFA files (a check on the sample)
 │   ├── national_team.py      national-squad status from EA FIFA files (an extra control)
+│   ├── splits.py             league and age splits (deck slides 16 and 17)
 │   └── handcheck.py          50 random free agents to check by hand
 ├── results/                  every output table (CSV) and the run logs
 ├── presentation/             final deck, speaker script and the code that built them
@@ -227,9 +228,9 @@ No model this time: take each free agent's change from the season before to the 
 | Robustness | Re-runs the main effect with minute floors of 600, 1,350 and 1,800; without market value; and with players sold for a fee counted as contracted | `robustness.csv` |
 | FIFA contract check | Re-runs without the 1,392 contracted seasons FIFA lists as a final contract year (likely renewers) | `fifa_contract_check.csv`, `robustness_fifa_control.csv`, `test2_placebo_fifa_control.csv` |
 | National team | Adds FIFA national-squad status and international reputation (1 to 5) as model inputs, on the rows FIFA covers, and splits by squad status | `national_coverage.csv`, `robustness_national.csv`, `test2_placebo_national.csv`, `national_split.csv` |
-| By league and by age | Big five vs other leagues; under 26, 26 to 29, 30 and over | **Only on deck slides** (see note below) |
+| By league and by age | Big five vs other leagues; under 26, 26 to 29, 30 and over. Regroups the saved predictions (no refitting) for the five measures on the slides, with each group's placebo and the difference between every pair of groups | `splits_league_age.csv` (999), `splits_league_age_1014.csv` (the slides' sample) |
 
-**Note on the league and age splits:** these were run in a separate session on the **18 November sample of 1,014 final seasons**, before the labelled transfer history removed 15 more loan returns. Their numbers live only in `presentation/added_slides/` and the slide notes; the code for that run is **not** in this repo and their "all" figures differ slightly from the 999-season results.
+**Note on the league and age splits:** the slides (16 and 17) were made in a separate session on the **18 November sample of 1,014 final seasons**, before the labelled transfer history removed 15 more loan returns, and that session's code was not kept. `src/splits.py` rebuilds them. Run on the 18 November predictions (commit `5657b7c`) it gives back every group's gap and n, every †, and the same pairs under "gaps that clear zero" on both slides. The 95% intervals come from a fresh bootstrap, so some ends differ from the slides by 0.01 to 0.1 per 10 games, or 1 to 5 minutes. Two cells sit right at zero and change between clear and not clear with the random draw: keepers in the big five (slide 0.0 to +2.5, rebuild +0.1 to +2.5) and forwards aged 30 and over (slide −0.99 to +0.01, rebuild −1.00 to −0.06). The forwards' "under 26 vs 26 to 29" gap is +1.11 on the slide and +1.10 in the rebuild. `results/splits_league_age.csv` has the same splits on the current 999 seasons.
 
 ---
 
@@ -250,6 +251,8 @@ No model this time: take each free agent's change from the season before to the 
 | `national_coverage.csv` | FIFA national-squad coverage and shares |
 | `robustness_national.csv`, `test2_placebo_national.csv` | Main effect and placebo on FIFA-covered rows, with and without national-team inputs |
 | `national_split.csv` | Effect and placebo split by national-squad status |
+| `splits_league_age.csv` | League and age splits on the 999 final seasons: each group's gap, n and interval, its placebo, and every pair's difference |
+| `splits_league_age_1014.csv` | The same on the 18 November sample of 1,014, which the slides use |
 | `predictions_all_rows.csv.gz` | Every row's actual and predicted value, per measure (keyed by `player_id` and `season`) |
 | `sample_counts.csv`, `free_agents_by_final_season.csv` | Sample sizes |
 | `loan_filter_handcheck.csv` | 50 random free agents with Transfermarkt links, to check by hand |
@@ -344,6 +347,7 @@ python extras.py             # ~30 s   selection/conduct, injuries, FBref
 python analysis.py           # ~20 min model, tests 1-3, January split, robustness
 python fifa_contracts.py     # ~3 min  FIFA contract-year check
 python national_team.py      # ~3 min  national-team check
+python splits.py             # ~5 s    league and age splits (after analysis.py)
 python handcheck.py          # optional: 50 free agents to check by hand
 ```
 
@@ -411,8 +415,8 @@ Each slide's notes start with a bold line naming the speaker, the time on that s
 | 13 | Result 4: every measure we ran | 21 of 76 clear in the final season, 2 of 76 in the season before |
 | 14 | Result 5: each half of the season | January split |
 | 15 | Result 6: other choices | Robustness across 7 versions |
-| 16 | Result 7: big five against the other leagues | League split (1,014-season sample) |
-| 17 | Result 8: by age | Age split (1,014-season sample) |
+| 16 | Result 7: big five against the other leagues | League split (1,014-season sample; `src/splits.py`) |
+| 17 | Result 8: by age | Age split (1,014-season sample; `src/splits.py`) |
 | 18 | The four stories next to our numbers | Each story's predictions beside the results, **with no verdict** |
 | 19 | What the data cannot tell us | Limits |
 | 20 | Thank you | Headline counts |
@@ -465,7 +469,7 @@ Each slide's notes start with a bold line naming the speaker, the time on that s
 2. **DECIDE settings** in `src/config.py` (section 7).
 3. **Loan hand-check:** `results/loan_filter_handcheck.csv` lists 50 free agents to check by hand; 0 of 50 are filled in. It is mostly superseded by the labelled transfer history.
 4. **Understat 2024-25 and 2025-26** are missing because the site is down and no mirror covers them.
-5. **League and age split code** (section 4.7) is not in the repo.
+5. **League and age slides** use the 1,014-season sample; the 999-season versions are in `results/splits_league_age.csv` (section 4.7).
 
 ### 10.3 Looked at and not used
 
